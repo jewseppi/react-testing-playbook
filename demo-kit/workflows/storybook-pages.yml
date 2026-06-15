@@ -1,0 +1,107 @@
+name: Storybook preview deploy
+
+# Every PR gets its own Storybook hosted in a subfolder of the same
+# GitHub Pages site:
+#   https://<owner>.github.io/<repo>/main/    ← main branch
+#   https://<owner>.github.io/<repo>/pr-12/   ← PR #12
+# The root index.html lists all live deployments.
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+  push:
+    branches: [main]
+
+permissions:
+  contents: write
+  pull-requests: write
+
+# Serialize deploys so two PRs never race on the gh-pages branch.
+concurrency:
+  group: storybook-pages
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      # - run: vstx install   # corporate: private UI library registry
+      - run: npm ci
+      - run: npm run build-storybook
+
+      - name: Determine deployment folder
+        id: target
+        run: |
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            echo "dir=pr-${{ github.event.number }}" >> "$GITHUB_OUTPUT"
+          else
+            echo "dir=main" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Deploy to gh-pages/${{ steps.target.outputs.dir }}
+        env:
+          TARGET: ${{ steps.target.outputs.dir }}
+          REPO_URL: https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git
+        run: |
+          set -euo pipefail
+          if git clone --depth 1 --branch gh-pages "$REPO_URL" /tmp/gh-pages 2>/dev/null; then
+            cd /tmp/gh-pages
+          else
+            mkdir -p /tmp/gh-pages
+            cd /tmp/gh-pages
+            git init -b gh-pages
+            git remote add origin "$REPO_URL"
+            touch .nojekyll
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+
+          rm -rf "$TARGET"
+          mkdir -p "$TARGET"
+          cp -r "$GITHUB_WORKSPACE/storybook-static/." "$TARGET/"
+          node "$GITHUB_WORKSPACE/scripts/generate-pages-index.mjs" .
+
+          git add -A
+          if git diff --cached --quiet; then
+            echo "Nothing changed, skipping deploy."
+          else
+            git commit -m "Deploy Storybook for $TARGET (${GITHUB_SHA::7})"
+            git push origin gh-pages
+          fi
+
+      - name: Comment preview link on the PR
+        if: github.event_name == 'pull_request'
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const [owner, repo] = process.env.GITHUB_REPOSITORY.split('/')
+            const url = `https://${owner}.github.io/${repo}/pr-${context.issue.number}/`
+            const marker = '<!-- storybook-preview -->'
+            const body = `${marker}\n📚 **Storybook preview:** ${url}\n\n_Updated for ${context.sha.substring(0, 7)}._`
+
+            const { data: comments } = await github.rest.issues.listComments({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: context.issue.number,
+            })
+            const existing = comments.find(c => c.body?.includes(marker))
+            if (existing) {
+              await github.rest.issues.updateComment({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                comment_id: existing.id,
+                body,
+              })
+            } else {
+              await github.rest.issues.createComment({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                issue_number: context.issue.number,
+                body,
+              })
+            }

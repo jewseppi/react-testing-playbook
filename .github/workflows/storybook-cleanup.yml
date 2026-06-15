@@ -1,0 +1,46 @@
+name: Storybook preview cleanup
+
+# When a PR closes, remove its Storybook folder from the Pages site
+# and regenerate the root index.
+
+on:
+  pull_request:
+    types: [closed]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: storybook-pages
+  cancel-in-progress: false
+
+jobs:
+  cleanup:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Remove pr-${{ github.event.number }} from gh-pages
+        env:
+          TARGET: pr-${{ github.event.number }}
+          REPO_URL: https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git
+        run: |
+          set -euo pipefail
+          if ! git clone --depth 1 --branch gh-pages "$REPO_URL" /tmp/gh-pages 2>/dev/null; then
+            echo "No gh-pages branch — nothing to clean up."
+            exit 0
+          fi
+          cd /tmp/gh-pages
+          if [ ! -d "$TARGET" ]; then
+            echo "No $TARGET deployment — nothing to clean up."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+
+          rm -rf "$TARGET"
+          node "$GITHUB_WORKSPACE/scripts/generate-pages-index.mjs" .
+
+          git add -A
+          git commit -m "Remove Storybook deployment for $TARGET"
+          git push origin gh-pages

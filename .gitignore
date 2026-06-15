@@ -1,0 +1,10 @@
+node_modules
+dist
+coverage
+storybook-static
+
+# Playwright
+test-results
+playwright-report
+.features-gen
+blob-report
